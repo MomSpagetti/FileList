@@ -1,5 +1,5 @@
-// FileList - makes a text file that lists every file on the drives you select.
-// It only reads file names. It does not open, change or delete your files.
+// FileList 2 - makes a text file that lists the files on the drives and folders you select.
+// It only reads names, sizes and dates. It does not open, change or delete your files.
 //
 // Build on any Windows PC (no install necessary):
 //   C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe /target:winexe FileList.cs
@@ -15,19 +15,44 @@ using System.Threading;
 using System.Windows.Forms;
 
 [assembly: System.Reflection.AssemblyTitle("FileList")]
-[assembly: System.Reflection.AssemblyVersion("1.0.0.0")]
+[assembly: System.Reflection.AssemblyVersion("2.0.0.0")]
 [assembly: TargetFramework(".NETFramework,Version=v4.6.2")] // lets Windows use long paths
 
-class DriveItem
+// One line in the window: a drive or a folder.
+class Source
 {
-    public string Root;
-    public string Text;
-    public override string ToString() { return Text; }
+    public string Path;
+    public string Info;
+    public override string ToString() { return Path + "   " + Info; }
+}
+
+// Totals for one folder and everything in it. Used for the summary.
+class Total
+{
+    public Total Parent;
+    public string Path;
+    public int Level;
+    public long Files, Bytes;
+    public DateTime Newest;
+    public int Inside; // number of folders directly inside
+}
+
+class Folder
+{
+    public string Path;
+    public int Level; // 0 = the drive or folder that the user selected
+    public Total Total;
 }
 
 class MainForm : Form
 {
-    CheckedListBox driveList = new CheckedListBox();
+    const int SummaryLevels = 2;
+    const int SummaryLimit = 50;
+
+    CheckBox selectAll = new CheckBox();
+    CheckedListBox sources = new CheckedListBox();
+    Button addButton = new Button();
+    CheckBox skipSystem = new CheckBox();
     TextBox pathBox = new TextBox();
     Button browseButton = new Button();
     Button startButton = new Button();
@@ -40,41 +65,64 @@ class MainForm : Form
 
     MainForm()
     {
-        Text = "FileList";
-        ClientSize = new Size(440, 330);
+        Text = "FileList 2";
+        ClientSize = new Size(460, 392);
         FormBorderStyle = FormBorderStyle.FixedSingle;
         MaximizeBox = false;
         StartPosition = FormStartPosition.CenterScreen;
 
         Label l1 = new Label();
         l1.Text = "1. Select the drives:";
-        l1.SetBounds(12, 12, 410, 18);
+        l1.SetBounds(12, 14, 300, 18);
 
-        driveList.SetBounds(12, 32, 416, 160);
-        driveList.CheckOnClick = true;
-        driveList.IntegralHeight = false;
+        selectAll.Text = "Select all";
+        selectAll.SetBounds(366, 10, 84, 22);
+        selectAll.Click += delegate {
+            bool on = selectAll.Checked;
+            for (int i = 0; i < sources.Items.Count; i++) sources.SetItemChecked(i, on);
+            selectAll.Checked = on;
+        };
+
+        sources.SetBounds(12, 34, 436, 160);
+        sources.CheckOnClick = true;
+        sources.IntegralHeight = false;
+        sources.HorizontalScrollbar = true;
+        sources.ItemCheck += delegate(object sender, ItemCheckEventArgs e) {
+            // This event comes before the change, so count the change here.
+            int count = sources.CheckedItems.Count;
+            if (e.NewValue != e.CurrentValue) count += e.NewValue == CheckState.Checked ? 1 : -1;
+            selectAll.Checked = count == sources.Items.Count;
+        };
+
+        addButton.Text = "Add one folder...";
+        addButton.SetBounds(12, 202, 120, 26);
+        addButton.Click += delegate { AddFolder(); };
+
+        skipSystem.Text = "Skip Windows and program files";
+        skipSystem.Checked = true;
+        skipSystem.SetBounds(150, 204, 298, 22);
 
         Label l2 = new Label();
         l2.Text = "2. Save the list to:";
-        l2.SetBounds(12, 204, 410, 18);
+        l2.SetBounds(12, 250, 410, 18);
 
-        pathBox.SetBounds(12, 224, 326, 24);
+        pathBox.SetBounds(12, 270, 346, 24);
         pathBox.Text = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "FileList.txt");
 
         browseButton.Text = "Browse...";
-        browseButton.SetBounds(346, 222, 82, 26);
+        browseButton.SetBounds(366, 268, 82, 26);
         browseButton.Click += delegate { Browse(); };
 
         startButton.Text = "Make list";
-        startButton.SetBounds(12, 262, 110, 30);
+        startButton.SetBounds(12, 318, 120, 30);
         startButton.Click += delegate { if (running) stop = true; else Start(); };
 
         status.Text = "Ready.";
-        status.SetBounds(12, 302, 416, 18);
+        status.SetBounds(12, 362, 436, 18);
 
         Controls.AddRange(new Control[] {
-            l1, driveList, l2, pathBox, browseButton, startButton, status });
+            l1, selectAll, sources, addButton, skipSystem, l2, pathBox, browseButton, startButton, status });
         AcceptButton = startButton;
 
         timer.Interval = 250;
@@ -85,25 +133,54 @@ class MainForm : Form
         LoadDrives();
     }
 
+    // ---------- Window ----------
+
     void LoadDrives()
     {
         foreach (DriveInfo d in DriveInfo.GetDrives())
         {
-            DriveItem item = new DriveItem();
-            item.Root = d.Name;
-            item.Text = d.Name + "   " + d.DriveType;
+            Source s = new Source();
+            s.Path = d.Name;
+            s.Info = d.DriveType.ToString();
             // Do not ask a network drive for its label: a disconnected one can freeze the window.
-            if (d.DriveType != DriveType.Network)
+            if (d.DriveType == DriveType.Network) s.Info += "   " + NetworkPath(d.Name);
+            else
             {
                 try
                 {
-                    if (!d.IsReady) item.Text += "   (empty)";
-                    else if (d.VolumeLabel != "") item.Text += "   " + d.VolumeLabel;
+                    if (!d.IsReady) s.Info += "   (empty)";
+                    else if (d.VolumeLabel != "") s.Info += "   " + d.VolumeLabel;
                 }
                 catch (Exception) { }
             }
-            driveList.Items.Add(item, d.DriveType == DriveType.Fixed);
+            sources.Items.Add(s, d.DriveType == DriveType.Fixed);
         }
+        selectAll.Checked = sources.CheckedItems.Count == sources.Items.Count;
+    }
+
+    void AddFolder()
+    {
+        using (FolderBrowserDialog dlg = new FolderBrowserDialog())
+        {
+            dlg.Description = "Select the folder to list.";
+            dlg.ShowNewFolderButton = false;
+            if (dlg.ShowDialog(this) == DialogResult.OK) AddFolder(dlg.SelectedPath);
+        }
+    }
+
+    void AddFolder(string path)
+    {
+        // Clear the drive that holds this folder, because the user wants the folder only.
+        for (int i = 0; i < sources.Items.Count; i++)
+        {
+            string other = ((Source)sources.Items[i]).Path;
+            if (Same(other, path)) { sources.SetItemChecked(i, true); return; }
+            if (IsInside(path, other)) sources.SetItemChecked(i, false);
+        }
+        Source s = new Source();
+        s.Path = path;
+        s.Info = "(folder)";
+        sources.TopIndex = sources.Items.Add(s, true);
     }
 
     void Browse()
@@ -125,12 +202,20 @@ class MainForm : Form
 
     void Start()
     {
-        List<string> roots = new List<string>();
-        foreach (DriveItem item in driveList.CheckedItems) roots.Add(item.Root);
-        if (roots.Count == 0) { Tell("Select one or more drives."); return; }
+        List<Source> selected = new List<Source>();
+        foreach (Source s in sources.CheckedItems)
+        {
+            // Do not list a folder two times if its drive is also selected.
+            bool covered = false;
+            foreach (Source other in sources.CheckedItems)
+                if (IsInside(s.Path, other.Path)) covered = true;
+            if (!covered) selected.Add(s);
+        }
+        if (selected.Count == 0) { Tell("Select one or more drives or folders."); return; }
 
         string path = pathBox.Text.Trim().Trim('"');
-        StreamWriter writer;
+        bool skip = skipSystem.Checked;
+        FileStream output;
         try
         {
             if (!Path.IsPathRooted(path)) { Tell("Use Browse to select where to save the list."); return; }
@@ -141,7 +226,8 @@ class MainForm : Form
                     MessageBoxButtons.YesNo, MessageBoxIcon.Warning,
                     MessageBoxDefaultButton.Button2) != DialogResult.Yes)
                 return;
-            writer = new StreamWriter(path, false, new UTF8Encoding(true));
+            // The old text stays in the file until the new list is ready.
+            output = new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Read);
         }
         catch (Exception ex) { Tell("Cannot save to that location.\n\n" + ex.Message); return; }
 
@@ -153,7 +239,7 @@ class MainForm : Form
             string message;
             try
             {
-                using (writer) message = WriteList(roots, writer);
+                using (output) message = MakeList(selected, skip, output);
             }
             catch (Exception ex) { message = "The list is not complete.\n\n" + ex.Message; }
             try
@@ -175,82 +261,221 @@ class MainForm : Form
         running = on;
         timer.Enabled = on;
         startButton.Text = on ? "Stop" : "Make list";
-        driveList.Enabled = pathBox.Enabled = browseButton.Enabled = !on;
+        selectAll.Enabled = sources.Enabled = addButton.Enabled = skipSystem.Enabled =
+            pathBox.Enabled = browseButton.Enabled = !on;
     }
 
     void Tell(string message) { MessageBox.Show(this, message, "FileList"); }
 
-    string WriteList(List<string> roots, StreamWriter writer)
+    // ---------- The list ----------
+
+    string MakeList(List<Source> selected, bool skip, FileStream output)
     {
+        List<Total> totals = new List<Total>();
         List<string> skipped = new List<string>();
-        writer.WriteLine("FileList   " + DateTime.Now.ToString("yyyy-MM-dd HH:mm"));
+        List<string> unread = new List<string>();
+        long folderCount = 0;
 
-        foreach (string root in roots)
+        // The summary goes first but is known last, so the file part waits in a temporary file.
+        // Windows deletes the temporary file automatically.
+        using (FileStream temp = new FileStream(Path.GetTempFileName(), FileMode.Create,
+            FileAccess.ReadWrite, FileShare.None, 65536, FileOptions.DeleteOnClose))
         {
-            if (stop) break;
-            writer.WriteLine();
-            writer.WriteLine("=== " + root + " ===");
-
-            List<string> folders = new List<string>(); // folders still to read, next one last
-            folders.Add(root);
-            while (folders.Count > 0 && !stop)
+            StreamWriter body = new StreamWriter(temp, new UTF8Encoding(false));
+            foreach (Source source in selected)
             {
-                string folder = folders[folders.Count - 1];
-                folders.RemoveAt(folders.Count - 1);
-                List<string> files = new List<string>();
-                List<string> subfolders = new List<string>();
-                try
+                bool fixedDrive = IsFixedDrive(source.Path);
+                List<Folder> todo = new List<Folder>(); // folders still to read, next one last
+                Folder first = new Folder();
+                first.Path = source.Path;
+                todo.Add(first);
+
+                while (todo.Count > 0 && !stop)
                 {
-                    foreach (FileSystemInfo entry in Open(folder).EnumerateFileSystemInfos())
+                    Folder folder = todo[todo.Count - 1];
+                    todo.RemoveAt(todo.Count - 1);
+                    folderCount++;
+
+                    if (folder.Level <= SummaryLevels)
                     {
-                        if (stop) break;
-                        string full = Path.Combine(folder, entry.Name);
-                        if ((entry.Attributes & FileAttributes.Directory) == 0)
+                        Total t = new Total();
+                        t.Path = folder.Path;
+                        t.Level = folder.Level;
+                        t.Parent = folder.Total;
+                        if (t.Parent != null) t.Parent.Inside++;
+                        folder.Total = t;
+                        totals.Add(t);
+                    }
+
+                    List<string> lines = new List<string>();
+                    List<string> inside = new List<string>();
+                    bool complete = true;
+                    int left = 0;
+                    try
+                    {
+                        foreach (FileSystemInfo entry in Open(folder.Path).EnumerateFileSystemInfos())
                         {
-                            files.Add(full);
-                            Interlocked.Increment(ref fileCount);
+                            if (stop) break;
+                            string name = entry.Name;
+                            if ((entry.Attributes & FileAttributes.Directory) == 0)
+                            {
+                                if (skip && IsJunkFile(name)) continue;
+                                lines.Add(Describe(entry, folder.Total));
+                                Interlocked.Increment(ref fileCount);
+                                continue;
+                            }
+                            string full = Join(folder.Path, name);
+                            if (skip && IsSystemFolder(folder.Path, name, fixedDrive))
+                            {
+                                skipped.Add(full);
+                                left++;
+                            }
+                            else if ((entry.Attributes & FileAttributes.ReparsePoint) != 0 && IsLink(full)) left++;
+                            else inside.Add(full);
                         }
-                        else if ((entry.Attributes & FileAttributes.ReparsePoint) == 0 || !IsLink(full))
-                            subfolders.Add(full);
+                    }
+                    catch (Exception) { unread.Add(folder.Path); complete = false; }
+
+                    if (lines.Count > 0)
+                    {
+                        lines.Sort(StringComparer.OrdinalIgnoreCase);
+                        body.WriteLine();
+                        body.WriteLine("[" + folder.Path + "]");
+                        foreach (string line in lines) body.WriteLine(line);
+                    }
+                    else if (inside.Count == 0 && left == 0 && complete && !stop)
+                    {
+                        body.WriteLine();
+                        body.WriteLine("[" + folder.Path + "]   (empty folder)");
+                    }
+
+                    inside.Sort(StringComparer.OrdinalIgnoreCase);
+                    for (int i = inside.Count - 1; i >= 0; i--)
+                    {
+                        Folder f = new Folder();
+                        f.Path = inside[i];
+                        f.Level = folder.Level + 1;
+                        f.Total = folder.Total;
+                        todo.Add(f);
                     }
                 }
-                catch (UnauthorizedAccessException) { skipped.Add(folder); }
-                catch (System.Security.SecurityException) { skipped.Add(folder); }
-                catch (IOException) { skipped.Add(folder); }
-
-                files.Sort(StringComparer.OrdinalIgnoreCase);
-                foreach (string file in files) writer.WriteLine(file);
-                subfolders.Sort(StringComparer.OrdinalIgnoreCase);
-                subfolders.Reverse();
-                folders.AddRange(subfolders);
             }
-        }
+            body.Flush();
 
-        writer.WriteLine();
-        writer.WriteLine("Total files: " + fileCount);
-        if (skipped.Count > 0)
-        {
-            writer.WriteLine();
-            writer.WriteLine("Folders that could not be read: " + skipped.Count);
-            foreach (string s in skipped) writer.WriteLine(s);
+            output.SetLength(0);
+            StreamWriter w = new StreamWriter(output, new UTF8Encoding(true));
+            w.WriteLine("FileList 2");
+            if (stop) w.WriteLine("STOPPED BY USER. THIS LIST IS NOT COMPLETE.");
+            w.WriteLine("Made: " + DateTime.Now.ToString("yyyy-MM-dd HH:mm") + "   Computer: " + Environment.MachineName);
+            foreach (Source s in selected) w.WriteLine("Listed: " + s);
+            w.WriteLine("Files: " + fileCount + "   Folders: " + folderCount);
+            w.WriteLine("Windows and program files: " + (skip ? "skipped (see Part 3)" : "included"));
+            w.WriteLine();
+            w.WriteLine("Part 1 = summary of the top folders. Part 2 = all files. Part 3 = folders not listed.");
+            w.WriteLine("Sizes are in bytes. Dates show the last change. A tab is between the columns.");
+
+            w.WriteLine();
+            w.WriteLine("=== PART 1: SUMMARY ===");
+            w.WriteLine("Folder\tFiles\tSize\tNewest file");
+            foreach (Total t in totals)
+            {
+                if (t.Level == SummaryLevels && t.Parent.Inside > SummaryLimit) continue;
+                w.WriteLine(t.Path + "\t" + t.Files + "\t" + t.Bytes + "\t"
+                    + (t.Files == 0 ? "-" : t.Newest.ToString("yyyy-MM-dd"))
+                    + (t.Level == SummaryLevels - 1 && t.Inside > SummaryLimit
+                        ? "\t(has " + t.Inside + " folders, see Part 2)" : ""));
+            }
+
+            w.WriteLine();
+            w.WriteLine("=== PART 2: FILES ===");
+            w.WriteLine("Name\tSize\tDate changed");
+            w.Flush();
+            temp.Position = 0;
+            temp.CopyTo(output);
+
+            w.WriteLine();
+            w.WriteLine("=== PART 3: NOT LISTED ===");
+            w.WriteLine("Windows and program folders skipped: " + skipped.Count);
+            foreach (string s in skipped) w.WriteLine(s);
+            w.WriteLine("Folders that could not be read: " + unread.Count);
+            foreach (string s in unread) w.WriteLine(s);
+            w.Flush();
         }
-        if (stop) writer.WriteLine("STOPPED BY USER. THIS LIST IS NOT COMPLETE.");
 
         string result = (stop ? "Stopped. The list is not complete." : "The list is complete.")
             + "\nFiles: " + fileCount.ToString("N0");
-        if (skipped.Count > 0)
-            result += "\nFolders that could not be read: " + skipped.Count.ToString("N0")
+        if (unread.Count > 0)
+            result += "\nFolders that could not be read: " + unread.Count.ToString("N0")
                 + " (see the end of the list)";
         return result;
     }
 
-    static bool OnWindows { get { return Path.DirectorySeparatorChar == '\\'; } }
+    // One file line: name, size, date. Also adds the file to the totals.
+    static string Describe(FileSystemInfo entry, Total total)
+    {
+        long size = 0;
+        DateTime date = DateTime.MinValue;
+        string line = entry.Name;
+        try { size = ((FileInfo)entry).Length; line += "\t" + size; }
+        catch (Exception) { line += "\t?"; }
+        try { date = entry.LastWriteTime; line += "\t" + date.ToString("yyyy-MM-dd HH:mm"); }
+        catch (Exception) { line += "\t?"; }
+        for (Total t = total; t != null; t = t.Parent)
+        {
+            t.Files++;
+            t.Bytes += size;
+            if (date > t.Newest) t.Newest = date;
+        }
+        return line;
+    }
+
+    // ---------- What to skip ----------
+
+    static readonly NameSet AnyDrive = new NameSet(
+        "$Recycle.Bin", "System Volume Information", "RECYCLER", "$WinREAgent", "$SysReset",
+        "$Windows.~BT", "$Windows.~WS", "$GetCurrent");
+
+    static readonly NameSet LocalDrive = new NameSet(
+        "Windows", "Windows.old", "Program Files", "Program Files (x86)", "ProgramData",
+        "Recovery", "PerfLogs", "MSOCache", "Config.Msi");
+
+    static readonly NameSet Junk = new NameSet("Thumbs.db", "desktop.ini", ".DS_Store");
+
+    static bool IsSystemFolder(string parent, string name, bool fixedDrive)
+    {
+        if (Same(name, ".git") || Same(name, "node_modules")) return true;
+        bool atDriveRoot = parent.Length == 3 && parent[1] == ':';
+        // A network drive can have a normal folder with the name "Windows", so check local drives only.
+        if (atDriveRoot) return AnyDrive.Has(name) || (fixedDrive && LocalDrive.Has(name));
+        // C:\Users\<name>\AppData holds program settings, not documents.
+        return fixedDrive && Same(name, "AppData") && parent.Length > 9
+            && Same(parent.Substring(1, 8), @":\Users\") && parent.IndexOf('\\', 9) < 0;
+    }
+
+    static bool IsJunkFile(string name) { return Junk.Has(name) || name.StartsWith("~$"); }
+
+    static bool IsFixedDrive(string path)
+    {
+        try { return path[1] == ':' && new DriveInfo(path.Substring(0, 1)).DriveType == DriveType.Fixed; }
+        catch (Exception) { return false; }
+    }
+
+    // ---------- Paths ----------
+
+    static bool Same(string a, string b) { return string.Equals(a, b, StringComparison.OrdinalIgnoreCase); }
+
+    static string Join(string folder, string name)
+    {
+        return folder.EndsWith("\\") ? folder + name : folder + "\\" + name;
+    }
+
+    static bool IsInside(string path, string folder)
+    {
+        return !Same(path, folder) && path.StartsWith(Join(folder, ""), StringComparison.OrdinalIgnoreCase);
+    }
 
     // The \\?\ prefix lets Windows read paths longer than 260 characters.
-    static string LongPath(string path)
-    {
-        return OnWindows && !path.StartsWith(@"\\") ? @"\\?\" + path : path;
-    }
+    static string LongPath(string path) { return path.StartsWith(@"\\") ? path : @"\\?\" + path; }
 
     static DirectoryInfo Open(string folder)
     {
@@ -259,16 +484,27 @@ class MainForm : Form
         catch (NotSupportedException) { return new DirectoryInfo(folder); }
     }
 
-    // True for shortcuts to a different folder (junctions, symbolic links), which could loop forever.
+    // True for links to a different folder (junctions, symbolic links), which could loop forever.
     // False for OneDrive folders, which look almost the same but hold real files.
     static bool IsLink(string folder)
     {
-        if (!OnWindows) return true;
         FindData data;
         IntPtr handle = FindFirstFile(LongPath(folder), out data);
         if (handle == new IntPtr(-1)) return true;
         FindClose(handle);
         return (data.ReparseTag & 0x20000000) != 0;
+    }
+
+    // W:\ -> \\SERVER\Share. Drive letters can be different on each PC, but this path is not.
+    static string NetworkPath(string drive)
+    {
+        try
+        {
+            int size = 1024;
+            StringBuilder name = new StringBuilder(size);
+            return WNetGetConnection(drive.Substring(0, 2), name, ref size) == 0 ? name.ToString() : "";
+        }
+        catch (Exception) { return ""; }
     }
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
@@ -287,6 +523,9 @@ class MainForm : Form
     [DllImport("kernel32.dll")]
     static extern bool FindClose(IntPtr handle);
 
+    [DllImport("mpr.dll", CharSet = CharSet.Unicode, EntryPoint = "WNetGetConnectionW")]
+    static extern int WNetGetConnection(string drive, StringBuilder name, ref int size);
+
     [STAThread]
     static void Main()
     {
@@ -294,4 +533,12 @@ class MainForm : Form
         Application.SetCompatibleTextRenderingDefault(false);
         Application.Run(new MainForm());
     }
+}
+
+// A small list of names that ignores upper and lower case.
+class NameSet
+{
+    Dictionary<string, bool> names = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+    public NameSet(params string[] items) { foreach (string s in items) names[s] = true; }
+    public bool Has(string name) { return names.ContainsKey(name); }
 }

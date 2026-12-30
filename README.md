@@ -1,16 +1,40 @@
 # FileList
 
-FileList makes a text file. The text file shows every file on the drives that you select.
+FileList makes a text file that lists the files on the drives and folders that you select. You can give this list to an AI assistant, such as Claude. The assistant can then help you find files without access to them.
 
-FileList only reads file names. It does not open, change or delete your files.
+FileList only reads names, sizes and dates. It does not open, change or delete your files.
 
 ## How to use it
 
-1. Download `FileList.exe`.
-2. Double-click `FileList.exe`.
-3. Select the drives.
+1. Double-click `FileList.exe`.
+2. Select the drives. **Select all** selects or clears all of them.
+3. To list one folder only, click **Add one folder...**. FileList then clears the drive that holds this folder.
 4. Click **Browse...** and select where to save the `.txt` file.
 5. Click **Make list**.
+
+## What is in the list
+
+- **Part 1:** A summary of the top folders: number of files, total size and newest file.
+- **Part 2:** All files, grouped by folder: name, size in bytes and date changed. Empty folders are shown also.
+- **Part 3:** The folders that are not in the list.
+
+The top of the list shows the computer name. For network drives, it also shows the server path.
+
+## What "Skip Windows and program files" does
+
+It skips Windows, Program Files, ProgramData, AppData, the Recycle Bin, `.git` and `node_modules` folders. It also skips small system files, such as `Thumbs.db`. Part 3 shows each folder that was skipped.
+
+## Privacy
+
+File names can contain private data. Read the list before you share it.
+
+## How to get the newest version
+
+Close FileList first. Then, in PowerShell, go to the FileList folder and use:
+
+```
+git pull
+```
 
 ## What you need
 
@@ -19,8 +43,8 @@ FileList only reads file names. It does not open, change or delete your files.
 
 ## Good to know
 
-- Windows can show a "Windows protected your PC" message, because the program has no paid signature. Click **More info**, then **Run anyway**.
-- Windows does not let all users read all folders. The end of the list shows the folders that FileList could not read.
+- Windows can show a "Windows protected your PC" message, because the program has no digital signature. Click **More info**, then **Run anyway**.
+- Windows does not let all users read all folders. Part 3 shows the folders that FileList could not read.
 
 ## How to build it
 
