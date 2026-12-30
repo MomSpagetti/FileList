@@ -24,7 +24,7 @@ The top of the list shows the computer name. For network drives, it also shows t
 
 ## What "Skip Windows and program files" does
 
-It skips Windows, Program Files, ProgramData, AppData, the Recycle Bin, `.git` and `node_modules` folders. It also skips small system files, such as `Thumbs.db`. Part 3 shows each folder that was skipped.
+It skips Windows, Program Files, ProgramData, AppData, the Recycle Bin, `.git`, `node_modules` and `DfsrPrivate` folders. In your user folder, it skips folders that start with a dot, such as `.vscode`. It also skips small system files, such as `Thumbs.db`. Part 3 shows each folder that was skipped.
 
 ## Privacy
 

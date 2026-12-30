@@ -16,7 +16,7 @@ using System.Threading;
 using System.Windows.Forms;
 
 [assembly: System.Reflection.AssemblyTitle("FileList")]
-[assembly: System.Reflection.AssemblyVersion("2.1.0.0")]
+[assembly: System.Reflection.AssemblyVersion("2.2.0.0")]
 [assembly: TargetFramework(".NETFramework,Version=v4.6.2")] // lets Windows use long paths
 
 // One line in the window: a drive or a folder.
@@ -48,7 +48,7 @@ class Folder
 
 class MainForm : Form
 {
-    const string Title = "FileList 2.1";
+    const string Title = "FileList 2.2";
     const int SummaryLevels = 2;
     const int SummaryLimit = 50;
 
@@ -534,12 +534,13 @@ class MainForm : Form
 
     static bool IsSystemFolder(string parent, string name, bool fixedDrive)
     {
-        if (Same(name, ".git") || Same(name, "node_modules")) return true;
+        // DfsrPrivate holds the private data that Windows Server uses to copy files between servers.
+        if (Same(name, ".git") || Same(name, "node_modules") || Same(name, "DfsrPrivate")) return true;
         bool atDriveRoot = parent.Length == 3 && parent[1] == ':';
         // A network drive can have a normal folder with the name "Windows", so check local drives only.
         if (atDriveRoot) return AnyDrive.Has(name) || (fixedDrive && LocalDrive.Has(name));
-        // C:\Users\<name>\AppData holds program settings, not documents.
-        return fixedDrive && Same(name, "AppData") && parent.Length > 9
+        // C:\Users\<name>\AppData and C:\Users\<name>\.vscode (or similar) hold program settings, not documents.
+        return fixedDrive && (Same(name, "AppData") || name.StartsWith(".")) && parent.Length > 9
             && Same(parent.Substring(1, 8), @":\Users\") && parent.IndexOf('\\', 9) < 0;
     }
 
