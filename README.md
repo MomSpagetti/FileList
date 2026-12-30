@@ -12,6 +12,8 @@ FileList only reads names, sizes and dates. It does not open, change or delete y
 4. Click **Browse...** and select where to save the `.txt` file.
 5. Click **Make list**.
 
+FileList remembers your drives, folders, checkbox and save location for the next time. Each Windows user has separate settings. To remove a folder that you added, click it and then click **Remove folder**.
+
 ## What is in the list
 
 - **Part 1:** A summary of the top folders: number of files, total size and newest file.
@@ -27,6 +29,10 @@ It skips Windows, Program Files, ProgramData, AppData, the Recycle Bin, `.git` a
 ## Privacy
 
 File names can contain private data. Read the list before you share it.
+
+## Settings
+
+The settings are in `%APPDATA%\FileList\settings.txt`. To go back to the first settings, close FileList and delete that file.
 
 ## How to get the newest version
 

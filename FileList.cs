@@ -1,5 +1,6 @@
-// FileList 2 - makes a text file that lists the files on the drives and folders you select.
+// FileList - makes a text file that lists the files on the drives and folders you select.
 // It only reads names, sizes and dates. It does not open, change or delete your files.
+// It remembers your choices in %APPDATA%\FileList\settings.txt (one file for each Windows user).
 //
 // Build on any Windows PC (no install necessary):
 //   C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe /target:winexe FileList.cs
@@ -15,7 +16,7 @@ using System.Threading;
 using System.Windows.Forms;
 
 [assembly: System.Reflection.AssemblyTitle("FileList")]
-[assembly: System.Reflection.AssemblyVersion("2.0.0.0")]
+[assembly: System.Reflection.AssemblyVersion("2.1.0.0")]
 [assembly: TargetFramework(".NETFramework,Version=v4.6.2")] // lets Windows use long paths
 
 // One line in the window: a drive or a folder.
@@ -23,6 +24,7 @@ class Source
 {
     public string Path;
     public string Info;
+    public bool IsFolder; // added by the user
     public override string ToString() { return Path + "   " + Info; }
 }
 
@@ -46,12 +48,14 @@ class Folder
 
 class MainForm : Form
 {
+    const string Title = "FileList 2.1";
     const int SummaryLevels = 2;
     const int SummaryLimit = 50;
 
     CheckBox selectAll = new CheckBox();
     CheckedListBox sources = new CheckedListBox();
     Button addButton = new Button();
+    Button removeButton = new Button();
     CheckBox skipSystem = new CheckBox();
     TextBox pathBox = new TextBox();
     Button browseButton = new Button();
@@ -59,14 +63,17 @@ class MainForm : Form
     Label status = new Label();
     System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer();
 
+    // Drives from the settings file: true = selected. Also keeps drives that are not connected now.
+    Dictionary<string, bool> savedDrives = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+
     // Shared with the worker thread.
     volatile bool running, stop;
     long fileCount;
 
     MainForm()
     {
-        Text = "FileList 2";
-        ClientSize = new Size(460, 392);
+        Text = Title;
+        ClientSize = new Size(460, 412);
         FormBorderStyle = FormBorderStyle.FixedSingle;
         MaximizeBox = false;
         StartPosition = FormStartPosition.CenterScreen;
@@ -98,31 +105,37 @@ class MainForm : Form
         addButton.SetBounds(12, 202, 120, 26);
         addButton.Click += delegate { AddFolder(); };
 
+        removeButton.Text = "Remove folder";
+        removeButton.SetBounds(140, 202, 120, 26);
+        removeButton.Enabled = false;
+        removeButton.Click += delegate { sources.Items.Remove(sources.SelectedItem); UpdateButtons(); };
+        sources.SelectedIndexChanged += delegate { UpdateButtons(); };
+
         skipSystem.Text = "Skip Windows and program files";
         skipSystem.Checked = true;
-        skipSystem.SetBounds(150, 204, 298, 22);
+        skipSystem.SetBounds(14, 236, 400, 22);
 
         Label l2 = new Label();
         l2.Text = "2. Save the list to:";
-        l2.SetBounds(12, 250, 410, 18);
+        l2.SetBounds(12, 272, 410, 18);
 
-        pathBox.SetBounds(12, 270, 346, 24);
+        pathBox.SetBounds(12, 292, 346, 24);
         pathBox.Text = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "FileList.txt");
 
         browseButton.Text = "Browse...";
-        browseButton.SetBounds(366, 268, 82, 26);
+        browseButton.SetBounds(366, 290, 82, 26);
         browseButton.Click += delegate { Browse(); };
 
         startButton.Text = "Make list";
-        startButton.SetBounds(12, 318, 120, 30);
+        startButton.SetBounds(12, 338, 120, 30);
         startButton.Click += delegate { if (running) stop = true; else Start(); };
 
         status.Text = "Ready.";
-        status.SetBounds(12, 362, 436, 18);
+        status.SetBounds(12, 382, 436, 18);
 
         Controls.AddRange(new Control[] {
-            l1, selectAll, sources, addButton, skipSystem, l2, pathBox, browseButton, startButton, status });
+            l1, selectAll, sources, addButton, removeButton, skipSystem, l2, pathBox, browseButton, startButton, status });
         AcceptButton = startButton;
 
         timer.Interval = 250;
@@ -130,7 +143,84 @@ class MainForm : Form
             status.Text = "Working... " + Interlocked.Read(ref fileCount).ToString("N0") + " files";
         };
 
+        List<Source> folders = new List<Source>();
+        List<bool> selected = new List<bool>();
+        LoadSettings(folders, selected);
         LoadDrives();
+        for (int i = 0; i < folders.Count; i++) sources.Items.Add(folders[i], selected[i]);
+        UpdateButtons();
+        FormClosing += delegate { SaveSettings(); };
+    }
+
+    // ---------- Settings ----------
+    // Each line is a name, "=", and a value. For drives and folders, the value starts with + (selected) or -.
+
+    static string SettingsFile
+    {
+        get
+        {
+            return Path.Combine(Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "FileList"), "settings.txt");
+        }
+    }
+
+    void LoadSettings(List<Source> folders, List<bool> selected)
+    {
+        try
+        {
+            if (!File.Exists(SettingsFile)) return;
+            foreach (string line in File.ReadAllLines(SettingsFile))
+            {
+                int at = line.IndexOf('=');
+                if (at < 0) continue;
+                string name = line.Substring(0, at), value = line.Substring(at + 1);
+                if (value.Length < 2) continue;
+                bool on = value[0] == '+';
+                if (name == "save") pathBox.Text = value;
+                else if (name == "skip") skipSystem.Checked = value == "yes";
+                else if (name == "drive") savedDrives[value.Substring(1)] = on;
+                else if (name == "folder") { folders.Add(NewFolder(value.Substring(1))); selected.Add(on); }
+            }
+        }
+        catch (Exception) { } // start with the normal choices
+    }
+
+    void SaveSettings()
+    {
+        List<string> lines = new List<string>();
+        lines.Add("save=" + pathBox.Text);
+        lines.Add("skip=" + (skipSystem.Checked ? "yes" : "no"));
+        for (int i = 0; i < sources.Items.Count; i++)
+        {
+            Source s = (Source)sources.Items[i];
+            bool on = sources.GetItemChecked(i);
+            if (s.IsFolder) lines.Add("folder=" + (on ? "+" : "-") + s.Path);
+            else savedDrives[s.Path] = on;
+        }
+        foreach (KeyValuePair<string, bool> d in savedDrives)
+            lines.Add("drive=" + (d.Value ? "+" : "-") + d.Key);
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(SettingsFile));
+            File.WriteAllLines(SettingsFile, lines.ToArray());
+        }
+        catch (Exception) { } // the list is more important than the settings
+    }
+
+    static Source NewFolder(string path)
+    {
+        Source s = new Source();
+        s.Path = path;
+        s.Info = "(folder)";
+        s.IsFolder = true;
+        return s;
+    }
+
+    void UpdateButtons()
+    {
+        Source s = sources.SelectedItem as Source;
+        removeButton.Enabled = !running && s != null && s.IsFolder;
+        selectAll.Checked = sources.Items.Count > 0 && sources.CheckedItems.Count == sources.Items.Count;
     }
 
     // ---------- Window ----------
@@ -153,9 +243,10 @@ class MainForm : Form
                 }
                 catch (Exception) { }
             }
-            sources.Items.Add(s, d.DriveType == DriveType.Fixed);
+            bool on;
+            if (!savedDrives.TryGetValue(d.Name, out on)) on = d.DriveType == DriveType.Fixed;
+            sources.Items.Add(s, on);
         }
-        selectAll.Checked = sources.CheckedItems.Count == sources.Items.Count;
     }
 
     void AddFolder()
@@ -177,10 +268,8 @@ class MainForm : Form
             if (Same(other, path)) { sources.SetItemChecked(i, true); return; }
             if (IsInside(path, other)) sources.SetItemChecked(i, false);
         }
-        Source s = new Source();
-        s.Path = path;
-        s.Info = "(folder)";
-        sources.TopIndex = sources.Items.Add(s, true);
+        sources.TopIndex = sources.Items.Add(NewFolder(path), true);
+        UpdateButtons();
     }
 
     void Browse()
@@ -231,6 +320,7 @@ class MainForm : Form
         }
         catch (Exception ex) { Tell("Cannot save to that location.\n\n" + ex.Message); return; }
 
+        SaveSettings();
         fileCount = 0;
         stop = false;
         SetRunning(true);
@@ -263,6 +353,7 @@ class MainForm : Form
         startButton.Text = on ? "Stop" : "Make list";
         selectAll.Enabled = sources.Enabled = addButton.Enabled = skipSystem.Enabled =
             pathBox.Enabled = browseButton.Enabled = !on;
+        UpdateButtons();
     }
 
     void Tell(string message) { MessageBox.Show(this, message, "FileList"); }
@@ -364,7 +455,7 @@ class MainForm : Form
 
             output.SetLength(0);
             StreamWriter w = new StreamWriter(output, new UTF8Encoding(true));
-            w.WriteLine("FileList 2");
+            w.WriteLine(Title);
             if (stop) w.WriteLine("STOPPED BY USER. THIS LIST IS NOT COMPLETE.");
             w.WriteLine("Made: " + DateTime.Now.ToString("yyyy-MM-dd HH:mm") + "   Computer: " + Environment.MachineName);
             foreach (Source s in selected) w.WriteLine("Listed: " + s);
